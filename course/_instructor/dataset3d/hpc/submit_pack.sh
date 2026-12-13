@@ -12,21 +12,21 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 PLAN=${1:?plan}; RANGE=${2:?first-last}; read -r -a HOSTS <<< "${3:?hosts}"; RPJ=${4:?rows per job}; SLOTS=${5:?slots}
-CAMP=${6:-ds_v1}
+CAMP=${6:-ds_v1}; R=rows/$CAMP${TAG:+.$TAG}   # TAG: separate row lists per batch, so a new batch never rewrites the lists of queued blocks
 i0=${RANGE%-*}; i1=${RANGE#*-}
 mkdir -p rows
-for h in "${HOSTS[@]}"; do rm -f "rows/$CAMP.$h".blk*.txt; : > "rows/$CAMP.$h.all"; done
+for h in "${HOSTS[@]}"; do rm -f "$R.$h".blk*.txt; : > "$R.$h.all"; done
 k=0
-for ((r = i0; r <= i1; r++)); do echo "$r" >> "rows/$CAMP.${HOSTS[$((k % ${#HOSTS[@]}))]}.all"; k=$((k + 1)); done
+for ((r = i0; r <= i1; r++)); do echo "$r" >> "$R.${HOSTS[$((k % ${#HOSTS[@]}))]}.all"; k=$((k + 1)); done
 for h in "${HOSTS[@]}"; do
-    split -l "$RPJ" -d -a 3 --additional-suffix=.tmp "rows/$CAMP.$h.all" "rows/$CAMP.$h.blk"
+    split -l "$RPJ" -d -a 3 --additional-suffix=.tmp "$R.$h.all" "$R.$h.blk"
     n=0
-    for f in rows/"$CAMP.$h".blk*.tmp; do [ -e "$f" ] || continue; n=$((n + 1)); mv "$f" "rows/$CAMP.$h.blk$n.txt"; done
+    for f in "$R.$h".blk*.tmp; do [ -e "$f" ] || continue; n=$((n + 1)); mv "$f" "$R.$h.blk$n.txt"; done
     [ "$n" -ge 1 ] || continue
     sel="select=1:ncpus=$((6 * SLOTS)):mem=$((8 * SLOTS))gb:host=$h"
-    v="PLAN=$PLAN,CAMPAIGN=$CAMP,SLOTS=$SLOTS,ROWS_PREFIX=rows/$CAMP.$h${EXTRA_V:+,$EXTRA_V}"
+    v="PLAN=$PLAN,CAMPAIGN=$CAMP,SLOTS=$SLOTS,ROWS_PREFIX=$R.$h${EXTRA_V:+,$EXTRA_V}"
     if [ "$n" -ge 2 ]; then cmd=(qsub -J "1-$n%1" -v "$v" -l "$sel" -l "walltime=${WALLTIME:-16:00:00}" pack.pbs)
     else cmd=(qsub -v "$v,BLK=1" -l "$sel" -l "walltime=${WALLTIME:-16:00:00}" pack.pbs); fi
-    echo "$h: $(wc -l < "rows/$CAMP.$h.all") rows in $n blocks: ${cmd[*]}"
+    echo "$h: $(wc -l < "$R.$h.all") rows in $n blocks: ${cmd[*]}"
     [ "${DRY:-0}" = 1 ] || "${cmd[@]}"
 done

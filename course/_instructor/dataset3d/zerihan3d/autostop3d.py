@@ -36,6 +36,12 @@ broke the window-to-window drift test. Two classes are added, checked only when 
              (s0013, +12 % between iterations 1000 and 2500, then steady) is a trend and is not flagged.
 Replay on the pilot: 34 % fewer iterations.
 
+v3 (13/12/2026, first 216 cases of ds_v1): 12 unsteady cases (all h/c < 0.42, stall in ground effect) were stopped
+at 2000 iterations, leaving 1000 iterations to average over: 5 of 12 drifted 3-12 % between the two halves. An
+unsteady case now runs to the NITER cap (3000) and is labelled by ds_collect with the mean of the last 1500
+iterations. "unsteady" is decided at k >= UNSTEADY_FROM (2900) and does not change endTime; between 2000 and 2900
+the case can still stop as converged / oscillating / wander if it settles.
+
 Usage: python autostop3d.py <case> [--watch]   (without --watch: replay on the finished history)
 """
 from __future__ import annotations
@@ -48,7 +54,7 @@ from pathlib import Path
 
 import numpy as np
 
-RECIPE = "conv3d-v2"
+RECIPE = "conv3d-v3"
 CHECK_EVERY = 100
 MIN_ITERS = 600
 WINDOW = 200            # replay on the L0 trial: stop at 1300, CL within 0.003 % of the value at 2504
@@ -68,7 +74,7 @@ WANDER_NW, WANDER_DEV_CL, WANDER_DEV_CD = 3, 2.5e-3, 5e-3      # half spread of 
 WANDER_TREND_CL, WANDER_TREND_CD = 2.5e-3, 5e-3                 # |linear trend| over the 3 windows
 WANDER_AMP_CL = 1e-2    # half amplitude of CL over the last window
 RESID_ORDERS_WANDER = 2.3
-UNSTEADY_FROM = 2000    # separated flow: CL half amplitude > 1 % over the last 3 windows -> stop, flag it
+UNSTEADY_FROM = 2900    # v3 (was 2000): separated flow, CL half amplitude > 1 % over the last 3 windows -> flag it, run on to the cap
 UNSTEADY_AMP_CL = 1e-2
 
 
@@ -229,9 +235,10 @@ def watch(case: Path, poll_s: float = 30.0):
         if last >= MIN_ITERS:
             v = decide(it, cl, cd, res, range(MIN_ITERS, last + 1, CHECK_EVERY))   # re-evaluated from the start:
             if v is not None:                                                   # deterministic, holds included
-                set_end_time(case, v["k"])
+                if v["flag"] != "unsteady":                                     # v3: unsteady runs on to NITER
+                    set_end_time(case, v["k"])
                 (case / "autostop.json").write_text(json.dumps({"recipe": RECIPE, **v}, indent=1))
-                print(f"autostop: {v['flag']}, endTime set to {v['k']} (CL {v['CL']:.4f}, CD {v['CD']:.5f})", flush=True)
+                print(f"autostop: {v['flag']} at {v['k']} (CL {v['CL']:.4f}, CD {v['CD']:.5f})", flush=True)
                 return
 
 

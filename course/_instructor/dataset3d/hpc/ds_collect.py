@@ -8,6 +8,11 @@ Quality class of a finished case:
   steady      autostop 'converged', 'oscillating' or 'wander' (conv3d-v2): a regime value (wander: +-0.4 %);
   slow        reached the iteration cap with CL half-amplitude <= 1 % (should not happen with conv3d-v2);
   unsteady    autostop 'unsteady' or CL half-amplitude > 1 % (separation; the mean CL is not a regime value).
+Unsteady cases (13/12/2026): CL, CD, CL_amp_pct are recomputed on the last min(1500, n/2) iterations (autostop v3
+runs them to 3000), with CL_drift_pct (mean of the 2nd half minus the 1st half of that window) and CL_std_pct.
+CL_unc_pct = max(|CL_drift_pct|, CL_std_pct) is the declared uncertainty of the label. rerun = 1 when the window
+is not stationary (|CL_drift_pct| > 3 %) or the oscillation is wide (CL_std_pct > 4.5 %): those cases keep their
+row but are to be rerun (longer, or transient) after the dataset is complete.
 """
 from __future__ import annotations
 
@@ -22,6 +27,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from oat_collect import load_case  # noqa: E402
 
 INPUTS = ["dz_mm", "dpitch_deg", "rot_flap1", "rot_flap2", "twist_flap1", "twist_flap2", "camber_main", "camber2_main"]
+
+
+RERUN_DRIFT_PCT, RERUN_STD_PCT, UNSTEADY_WINDOW = 3.0, 4.5, 1500
+
+
+def unsteady_label(d: Path) -> dict:
+    """Mean over the last min(1500, n/2) iterations of coeffs_total, its drift between halves and spread."""
+    f = sorted(d.glob("postProcessing/coeffs_total/*/coefficient.dat"))
+    if not f:
+        return {}
+    hdr, rows = None, []
+    for line in f[-1].read_text().splitlines():
+        if line.startswith("# Time"):
+            hdr = line[1:].split()
+        elif line.strip() and not line.startswith("#"):
+            rows.append(line.split())
+    i_cl, i_cd = hdr.index("Cl"), hdr.index("Cd")
+    cl = [float(r[i_cl]) for r in rows]
+    cd = [float(r[i_cd]) for r in rows]
+    n = min(UNSTEADY_WINDOW, len(cl) // 2)
+    w, wd = cl[-n:], cd[-n:]
+    m, h = st.mean(w), n // 2
+    out = {"CL": m, "CD": st.mean(wd), "CL_amp_pct": 100 * (max(w) - min(w)) / 2 / abs(m),
+           "CD_amp_pct": 100 * (max(wd) - min(wd)) / 2 / abs(st.mean(wd)),
+           "CL_drift_pct": 100 * (st.mean(w[h:]) - st.mean(w[:h])) / abs(m),
+           "CL_std_pct": 100 * st.pstdev(w) / abs(m), "label_window": n}
+    out["LD"] = out["CL"] / out["CD"]
+    out["CL_unc_pct"] = max(abs(out["CL_drift_pct"]), out["CL_std_pct"])
+    out["rerun"] = int(abs(out["CL_drift_pct"]) > RERUN_DRIFT_PCT or out["CL_std_pct"] > RERUN_STD_PCT)
+    return out
 
 
 def quality(r: dict) -> str:
@@ -49,12 +84,15 @@ def main():
         d = a.campaign / f"{p['case_id']}_{a.level}_np{a.np}"
         r = {"idx": int(p["idx"]), "case_id": p["case_id"], **{k: float(p[k]) for k in INPUTS}, **load_case(d)}
         r["quality"] = quality(r)
+        if r["quality"] == "unsteady":
+            r.update(unsteady_label(d))
         rep = d / "report3d.json"
         if rep.exists():
             r["s_per_iter"] = json.loads(rep.read_text()).get("solver", {}).get("s_per_iter_median")
         r["core_h"] = round(r["wall_h"] * a.np, 2) if r.get("wall_h") else None
         rows.append(r)
-    cols = ["idx", "case_id", *INPUTS, "status", "quality", "CL", "CD", "LD", "CL_amp_pct", "CD_amp_pct", "autostop",
+    cols = ["idx", "case_id", *INPUTS, "status", "quality", "rerun", "CL", "CD", "LD", "CL_amp_pct", "CD_amp_pct",
+            "CL_drift_pct", "CL_std_pct", "CL_unc_pct", "label_window", "autostop",
             "iterations", "s_per_iter", "wall_h", "core_h", "cells", "layers_wing_pct", "h_over_c", "pitch_deg"]
     with open(a.campaign / "ds_results.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
@@ -68,7 +106,11 @@ def main():
     lines = [f"# IFW dataset campaign {a.campaign.name} ({a.level}, np {a.np}), rows {plan[0]['idx']}-{plan[-1]['idx']}", "",
              f"- cases: {n}; done {len(done)}; status: " +
              ", ".join(f"{s} {count('status', s)}" for s in sorted({r['status'] for r in rows})),
-             f"- quality of the done cases: steady {q['steady']}, slow {q['slow']}, unsteady {q['unsteady']}"]
+             f"- quality of the done cases: steady {q['steady']}, slow {q['slow']}, unsteady {q['unsteady']}",
+             f"- unsteady usable with flag (|drift| <= 3 %, std <= 4.5 %): "
+             f"{sum(r['quality'] == 'unsteady' and not r.get('rerun') for r in rows)}; "
+             f"to rerun after the dataset (rerun=1): {sum(bool(r.get('rerun')) for r in rows)} "
+             f"({', '.join(str(r['idx']) for r in rows if r.get('rerun')) or 'none'})"]
     if done:
         its = [r["iterations"] for r in done if r.get("iterations")]
         ch = [r["core_h"] for r in done if r.get("core_h")]
@@ -83,12 +125,14 @@ def main():
         bad = [r for r in rows if r["quality"] in ("unsteady", "slow") or r["status"] != "done"]
         if bad:
             lines += ["", "## Cases not steady or not done", "",
-                      "| case | status | quality | CL | amp % | " + " | ".join(INPUTS) + " |",
-                      "|---" * (5 + len(INPUTS)) + "|"]
+                      "| case | status | quality | rerun | CL | amp % | unc % | " + " | ".join(INPUTS) + " |",
+                      "|---" * (7 + len(INPUTS)) + "|"]
             for r in bad:
                 cl_s = f"{r['CL']:.3f}" if "CL" in r else "-"
                 amp_s = f"{r['CL_amp_pct']:.2f}" if "CL_amp_pct" in r else "-"
-                lines.append(f"| {r['case_id']} | {r['status']} | {r['quality']} | {cl_s} | {amp_s} | " +
+                unc_s = f"{r['CL_unc_pct']:.1f}" if "CL_unc_pct" in r else "-"
+                lines.append(f"| {r['case_id']} | {r['status']} | {r['quality']} | {r.get('rerun', '')} | {cl_s} | "
+                             f"{amp_s} | {unc_s} | " +
                              " | ".join(f"{r[k]:g}" for k in INPUTS) + " |")
     (a.campaign / "ds_summary.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))

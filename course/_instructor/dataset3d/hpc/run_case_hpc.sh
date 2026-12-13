@@ -67,7 +67,12 @@ echo running > "$CASE/STATUS"
 } > "$CASE/platform.txt"
 
 # --- autostop watcher next to the solver (stops at the regime: converged or steady oscillation)
-py "$KIT/zerihan3d/autostop3d.py" "$CASE" --watch > "$CASE/autostop.log" 2>&1 &
+# AUTOSTOP_OFF_ROWS="48:64:..." (colon-separated, survives qsub -v): control rows run to NITER without autostop (independent check of conv3d-v2)
+if [[ ":${AUTOSTOP_OFF_ROWS:-}:" == *":$IDX:"* ]]; then
+    echo "autostop disabled for control row $IDX" > "$CASE/autostop.log"; sleep infinity &
+else
+    py "$KIT/zerihan3d/autostop3d.py" "$CASE" --watch > "$CASE/autostop.log" 2>&1 &
+fi
 WATCH=$!
 trap 'kill $WATCH 2>/dev/null' EXIT
 
