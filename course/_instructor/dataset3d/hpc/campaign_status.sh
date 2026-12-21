@@ -41,13 +41,13 @@ else
     rate=${PLAN_RATE:-140}; src="planned rate, no case finished yet (4 jobs x 4 cases, queue free)"
 fi
 eta=$(awk -v l="$left" -v r="$rate" 'BEGIN{printf "%d", (r>0? l/r*86400 : 0)}')
-echo "- dataset: $(( PRE + n_done )) / $TOTAL done, $left to go"
+echo "- dataset: $(( PRE + n_done )) / $TOTAL done ($n_done in $CAMP + $PRE from the pilot), $left to go"
 echo "- rate: $rate cases/day ($src)"
 echo "- ESTIMATED END OF DATASET: $(date -d "@$(( $(date +%s) + eta ))" +%F) (if all remaining batches are submitted back to back)"
 echo
 echo "## Disk"
 echo "- campaign dir: $(du -sh "$OUT" | cut -f1)"
-quota -s 2>/dev/null | awk 'NR>2 && NF>=4 {print "- quota: used "$2" of "$3}' | tail -1
+timeout 20 quota -s 2>/dev/null | awk 'NR>2 && NF>=4 {print "- quota: used "$2" of "$3}' | tail -1
 echo
 echo "## Quality (ds_collect)"
 if [ -n "$ROWS" ] && py "$HPC/ds_collect.py" "$HPC/ds_plan.csv" "$OUT" --rows "$ROWS" > /dev/null 2>&1; then

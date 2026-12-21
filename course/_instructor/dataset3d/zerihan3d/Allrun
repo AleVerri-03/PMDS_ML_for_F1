@@ -52,5 +52,11 @@ step restore0Dir            restore0Dir
 # uniform initial field (as in the 2D pipeline): a potentialFoam start gave "Interpolated velocity error = 8.3"
 # and diverged within 30 iterations on the smoke mesh (v1912, 03/11)
 step simpleFoam             runParallel simpleFoam ${FW3D_SOLVER_OPTS:-}   # FW3D_SOLVER_OPTS=-noFunctionObjects only for the v1912 check
+# extras-v1 (14/12/2026): wing-surface Cp/tau, spanwise load, y-sections at the last time; never fails the case
+if [ -f system/extrasDict ]; then
+    T1=$(date +%s.%N)
+    mpirun ${FW3D_MPIRUN_OPTS:-} -np "$NP" simpleFoam -parallel -postProcess -dict system/extrasDict -latestTime > log.extras 2>&1 || echo "extras failed (see log.extras)" | tee -a log.Allrun   # simpleFoam -postProcess: loads U, p and the turbulence model (forces, wallShearStress need them)
+    echo "extras $(awk -v a="$(date +%s.%N)" -v b="$T1" 'BEGIN {printf "%.1f", a - b}') 0" >> timings.txt
+fi
 echo "total $(awk -v a="$(date +%s.%N)" -v b="$T0" 'BEGIN {printf "%.1f", a - b}') 0" >> timings.txt
 echo "[$(date +%T)] done" | tee -a log.Allrun

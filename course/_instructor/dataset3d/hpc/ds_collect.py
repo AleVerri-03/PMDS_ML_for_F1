@@ -86,6 +86,7 @@ def main():
         r["quality"] = quality(r)
         if r["quality"] == "unsteady":
             r.update(unsteady_label(d))
+        r["extras"] = int((d / "postProcessing/wingSurface").exists()) if r["status"] == "done" else None
         rep = d / "report3d.json"
         if rep.exists():
             r["s_per_iter"] = json.loads(rep.read_text()).get("solver", {}).get("s_per_iter_median")
@@ -93,7 +94,7 @@ def main():
         rows.append(r)
     cols = ["idx", "case_id", *INPUTS, "status", "quality", "rerun", "CL", "CD", "LD", "CL_amp_pct", "CD_amp_pct",
             "CL_drift_pct", "CL_std_pct", "CL_unc_pct", "label_window", "autostop",
-            "iterations", "s_per_iter", "wall_h", "core_h", "cells", "layers_wing_pct", "h_over_c", "pitch_deg"]
+            "iterations", "s_per_iter", "wall_h", "core_h", "cells", "layers_wing_pct", "h_over_c", "pitch_deg", "extras"]
     with open(a.campaign / "ds_results.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()

@@ -16,6 +16,7 @@ Levels (background cell d0; wing surface level 5..6 = d0/32..d0/64, feature line
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -52,6 +53,7 @@ class ParamsIFW:
     y_min: float = -2.2
     z_max: float = 1.8
     n_layers: int = 3
+    extras: bool = os.environ.get("FW3D_EXTRAS", "0") == "1"   # extras-v1 (14/12/2026): spanwise load, wing-surface Cp/tau, y-sections
     h_over_c: float = 0.356                # measured (footplate trailing edge), recorded for the reports
 
     @property
@@ -354,6 +356,78 @@ functions
     nyz = max(d for d in range(1, int(p.n_procs ** 0.5) + 1) if p.n_procs % d == 0)
     _w(case / "system/decomposeParDict", "dictionary",
        f"numberOfSubdomains {p.n_procs};\n\nmethod hierarchical;\n\ncoeffs\n{{\n    n ({p.n_procs // nyz} {nyz} 1);\n    order xyz;\n}}\n")
+    if p.extras:
+        # extras-v1: run once after the solver by Allrun (postProcess -latestTime in parallel), only if this file exists.
+        # (1) wing forces at the last time (binData is ignored by v2606: the spanwise load is integrated offline from
+        # wingSurface, which holds p, Cp and wallShearStress per face); (2) Cp, wallShearStress on the wing patch;
+        # (3) y = const slices of p, Cp, U around the model. Output in postProcessing/<name>/<last time>/.
+        ys = [y for y in (-0.10, -0.20, -0.30, -0.40, -0.50, -0.60, -0.66) if lo[1] + 0.02 < y < hi[1]]
+        box = f"({lo[0] - 0.15:.3f} {lo[1] - 0.05:.3f} 0) ({hi[0] + 0.45:.3f} {hi[1] + 0.05:.3f} {hi[2] + 0.15:.3f})"   # boundBox: min max, no outer brackets
+        sec = "\n".join(f"""            y{int(round(-y * 1000)):03d} {{ type cuttingPlane; planeType pointAndNormal; pointAndNormalDict {{ point (0 {y} 0); normal (0 1 0); }} bounds {box}; interpolate true; }}""" for y in ys)
+        _w(case / "system/extrasDict", "dictionary", f"""functions
+{{
+    wingLoad
+    {{
+        type            forceCoeffs;
+        libs            (forces);
+        writeControl    timeStep;
+        writeInterval   1;
+        patches         (wing);
+        rho             rhoInf;
+        rhoInf          1;
+        CofR            ({cofr[0]:.4f} {cofr[1]:.4f} {cofr[2]:.4f});
+        dragDir         (1 0 0);
+        liftDir         (0 0 -1);   // positive = DOWNFORCE
+        pitchAxis       (0 1 0);
+        magUInf         {U};
+        lRef            {lRef};
+        Aref            {Aref:.6f};
+        binData {{ nBin 56; direction (0 1 0); cumulative no; }}
+    }}
+    Cp
+    {{
+        type            pressure;
+        libs            (fieldFunctionObjects);
+        mode            staticCoeff;
+        rho             rhoInf;
+        rhoInf          1;
+        pInf            0;
+        UInf            ({U} 0 0);
+        result          Cp;
+        writeFields     no;
+    }}
+    wss
+    {{
+        type            wallShearStress;
+        libs            (fieldFunctionObjects);
+        patches         (wing);
+        writeFields     no;
+    }}
+    wingSurface
+    {{
+        type            surfaces;
+        libs            (sampling);
+        writeControl    writeTime;
+        surfaceFormat   vtk;
+        interpolationScheme cellPoint;
+        fields          (p Cp wallShearStress);
+        surfaces        ( wing {{ type patch; patches (wing); interpolate false; }} );
+    }}
+    ySections
+    {{
+        type            surfaces;
+        libs            (sampling);
+        writeControl    writeTime;
+        surfaceFormat   vtk;
+        interpolationScheme cellPoint;
+        fields          (p Cp U);
+        surfaces
+        (
+{sec}
+        );
+    }}
+}}
+""".replace("{sec}", sec))
     (case / "case.foam").touch()
     meta = {"case_type": "ifw", "params": asdict(p), "d0_m": d0, "background_cells": nx * ny * nz,
             "geometry": geo, "nu": p.nu, "k_in": k, "omega_in": om, "variant": geo.get("variant"),
