@@ -1,0 +1,22 @@
+#!/bin/bash
+# Extend a finished URANS case (fields kept, CLEAN=0) to a later end time: pimpleFoam restarts from the latest time.
+#   qsub -v CASE=/work/.../s0124_L0_np24,T_END=0.8 urans_extend.pbs
+#PBS -N ifw-uext
+#PBS -q cpu
+#PBS -l select=1:ncpus=24:mem=48gb
+#PBS -l walltime=24:00:00
+#PBS -j oe
+set -uo pipefail
+cd "${PBS_O_WORKDIR:?not under PBS}"
+. ./lib.sh; load_modules 2>/dev/null
+END=$(awk -v t="$T_END" 'BEGIN{printf "%.6f", 1500 + t}')
+NP=$(ls -d "$CASE"/processor* | wc -l)
+echo "extend $CASE to t = $T_END s (endTime $END), $NP ranks on $(hostname), job ${PBS_JOBID:-}, start $(date -Is)"
+echo running > "$CASE/STATUS"
+T1=$(date +%s)
+foam "$CASE" "foamDictionary -entry endTime -set $END system/controlDict > /dev/null && mpirun \$FW3D_MPIRUN_OPTS -np $NP pimpleFoam -parallel > log.pimpleFoam.ext 2>&1"
+rc=$?
+echo "pimpleFoam_ext $(( $(date +%s) - T1 )) $rc" >> "$CASE/timings.txt"
+echo "[$(date +%T)] pimpleFoam extension to $T_END s (rc $rc)" >> "$CASE/log.Allrun"
+[ $rc -eq 0 ] && echo done > "$CASE/STATUS" || echo "failed:extend" > "$CASE/STATUS"
+echo "rc $rc end $(date -Is)"

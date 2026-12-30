@@ -1,0 +1,17 @@
+#!/bin/bash
+# One URANS case per job (urans-v1, 22/12/2026): steady simpleFoam for NITER iterations, then pimpleFoam for
+# FW3D_URANS_T seconds, NP ranks on one node. Rows of the dataset whose steady label is not a regime value (rerun=1).
+#   qsub -v ROW=61,CAMPAIGN=ds_v1_urans urans.pbs
+#PBS -N ifw-urans
+#PBS -q cpu
+#PBS -l select=1:ncpus=24:mem=48gb
+#PBS -l walltime=36:00:00
+#PBS -j oe
+set -uo pipefail
+cd "${PBS_O_WORKDIR:?not under PBS}"
+export PLAN=${PLAN:-ds_plan.csv} LEVEL=${LEVEL:-L0} CAMPAIGN=${CAMPAIGN:-ds_v1_urans} NP=${NP:-24} NITER=${NITER:-1500}
+export FW3D_URANS=1 FW3D_URANS_T=${FW3D_URANS_T:-0.4} AUTOSTOP_OFF_ROWS=$ROW
+mkdir -p logs
+echo "urans row $ROW on $(hostname), job ${PBS_JOBID:-}, NP $NP, NITER $NITER, T $FW3D_URANS_T, start $(date -Is)"
+bash ./run_case_hpc.sh "$PLAN" "$ROW" > "logs/${CAMPAIGN}_row${ROW}.out" 2>&1
+echo "rc $? end $(date -Is)"

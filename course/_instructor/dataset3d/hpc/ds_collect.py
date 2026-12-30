@@ -59,6 +59,51 @@ def unsteady_label(d: Path) -> dict:
     return out
 
 
+URANS_WINDOW_S = 0.2     # urans-v1: labels = time average over the last 0.2 s of the transient (c/U = 0.01 s)
+URANS_OK_STD_PCT, URANS_OK_DRIFT_PCT = 1.5, 1.5
+
+
+def urans_label(d: Path) -> dict:
+    """URANS rerun of a case (campaign <name>_urans, urans-v1): time-weighted means of CL, CD over the last 0.2 s
+    of pimpleFoam, std and drift (2nd minus 1st half of that window) in % of the mean; urans_ok when both small."""
+    if not d.exists() or not (d / "STATUS").exists() or (d / "STATUS").read_text().strip() != "done":
+        return {}
+    f = sorted((p for p in d.glob("postProcessing/coeffs_total/*/coefficient.dat") if p.parent.name != "0"),
+               key=lambda p: float(p.parent.name))
+    if not f:
+        return {}
+    t0 = float(f[0].parent.name)               # start of the transient; later dirs = restarts that extended it
+    hdr, rows = None, []
+    for fi in f:
+        for line in fi.read_text().splitlines():
+            if line.startswith("# Time"):
+                hdr = line[1:].split()
+            elif line.strip() and not line.startswith("#") and (not rows or float(line.split()[0]) > float(rows[-1][0])):
+                rows.append(line.split())
+    i_cl, i_cd = hdr.index("Cl"), hdr.index("Cd")
+    t = [float(r[0]) - t0 for r in rows]
+    cl = [float(r[i_cl]) for r in rows]
+    cd = [float(r[i_cd]) for r in rows]
+    T = t[-1]
+
+    def tmean(y, a, b):
+        num = den = 0.0
+        for k in range(1, len(t)):
+            if t[k] > a and t[k] <= b:
+                dt = t[k] - t[k - 1]
+                num += y[k] * dt
+                den += dt
+        return num / den if den else float("nan")
+    a = T - URANS_WINDOW_S
+    m_cl, m_cd = tmean(cl, a, T), tmean(cd, a, T)
+    w = [c for tt, c in zip(t, cl) if tt > a]
+    out = {"CL_urans": m_cl, "CD_urans": m_cd, "LD_urans": m_cl / m_cd, "urans_T_s": round(T, 4),
+           "CL_urans_std_pct": 100 * st.pstdev(w) / abs(m_cl),
+           "CL_urans_drift_pct": 100 * (tmean(cl, a + URANS_WINDOW_S / 2, T) - tmean(cl, a, a + URANS_WINDOW_S / 2)) / abs(m_cl)}
+    out["urans_ok"] = int(out["CL_urans_std_pct"] <= URANS_OK_STD_PCT and abs(out["CL_urans_drift_pct"]) <= URANS_OK_DRIFT_PCT)
+    return out
+
+
 def quality(r: dict) -> str:
     if r.get("status") != "done" or "CL" not in r:
         return "-"
@@ -86,6 +131,7 @@ def main():
         r["quality"] = quality(r)
         if r["quality"] == "unsteady":
             r.update(unsteady_label(d))
+        r.update(urans_label(a.campaign.parent / f"{a.campaign.name}_urans" / f"{p['case_id']}_{a.level}_np24"))
         r["extras"] = int((d / "postProcessing/wingSurface").exists()) if r["status"] == "done" else None
         rep = d / "report3d.json"
         if rep.exists():
@@ -93,7 +139,8 @@ def main():
         r["core_h"] = round(r["wall_h"] * a.np, 2) if r.get("wall_h") else None
         rows.append(r)
     cols = ["idx", "case_id", *INPUTS, "status", "quality", "rerun", "CL", "CD", "LD", "CL_amp_pct", "CD_amp_pct",
-            "CL_drift_pct", "CL_std_pct", "CL_unc_pct", "label_window", "autostop",
+            "CL_drift_pct", "CL_std_pct", "CL_unc_pct", "label_window",
+            "CL_urans", "CD_urans", "LD_urans", "CL_urans_std_pct", "CL_urans_drift_pct", "urans_T_s", "urans_ok", "autostop",
             "iterations", "s_per_iter", "wall_h", "core_h", "cells", "layers_wing_pct", "h_over_c", "pitch_deg", "extras"]
     with open(a.campaign / "ds_results.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")

@@ -54,6 +54,11 @@ class ParamsIFW:
     z_max: float = 1.8
     n_layers: int = 3
     extras: bool = os.environ.get("FW3D_EXTRAS", "0") == "1"   # extras-v1 (14/12/2026): spanwise load, wing-surface Cp/tau, y-sections
+    # urans-v1 (22/12/2026): after the steady run (n_iter), restart transient with pimpleFoam for urans_T seconds
+    # (c/U = 0.01 s, so 0.4 s = 40 convective units), adaptive time step (maxCo), time averages over the 2nd half.
+    urans: bool = os.environ.get("FW3D_URANS", "0") == "1"
+    urans_T: float = float(os.environ.get("FW3D_URANS_T", "0.4"))
+    urans_maxCo: float = float(os.environ.get("FW3D_URANS_MAXCO", "5"))
     h_over_c: float = 0.356                # measured (footplate trailing edge), recorded for the reports
 
     @property
@@ -351,6 +356,95 @@ functions
 {fc('coeffs_total', PARTS)}{fc('coeffs_wing', ['wing'])}{fc('coeffs_nose', ['nose'])}{fc('coeffs_hanger', ['hanger'])}
     residuals {{ type solverInfo; libs (utilityFunctionObjects); fields (U p k omega); writeResidualFields no; }}
     yPlus     {{ type yPlus; libs (fieldFunctionObjects); writeControl writeTime; }}
+}}
+""")
+    if p.urans:
+        # urans-v1: Allrun copies system/urans/* over system/ after simpleFoam and runs pimpleFoam from the last
+        # steady state. Time keeps counting from n_iter (the steady "time" in iterations) plus physical seconds.
+        t0, T = float(p.n_iter), p.urans_T
+        (case / "system/urans").mkdir(parents=True, exist_ok=True)
+        sch = (case / "system/fvSchemes").read_text().replace("ddtSchemes { default steadyState; }",
+                                                              "ddtSchemes { default backward; }")
+        (case / "system/urans/fvSchemes").write_text(sch)
+        _w(case / "system/urans/fvSolution", "dictionary", """solvers
+{
+    p
+    {
+        solver          GAMG;
+        smoother        GaussSeidel;
+        tolerance       1e-6;
+        relTol          0.01;
+    }
+    pFinal
+    {
+        $p;
+        relTol          0;
+    }
+    "(U|k|omega)"
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-7;
+        relTol          0.1;
+    }
+    "(U|k|omega)Final"
+    {
+        $U;
+        relTol          0;
+    }
+}
+
+PIMPLE
+{
+    nOuterCorrectors        3;
+    nCorrectors             2;
+    nNonOrthogonalCorrectors 1;
+    momentumPredictor       yes;
+    turbOnFinalIterOnly     no;
+    outerCorrectorResidualControl
+    {
+        p { tolerance 1e-4; relTol 0; }
+        U { tolerance 1e-5; relTol 0; }
+    }
+}
+
+relaxationFactors
+{
+    fields      { p 0.5; pFinal 1; }
+    equations   { "(U|k|omega)" 0.8; "(U|k|omega)Final" 1; }
+}
+""")
+        avg_start = t0 + T / 2
+        _w(case / "system/urans/controlDict", "dictionary", f"""application     pimpleFoam;
+startFrom       latestTime;
+startTime       0;
+stopAt          endTime;
+endTime         {t0 + T:.6f};
+deltaT          1e-05;
+adjustTimeStep  yes;
+maxCo           {p.urans_maxCo};
+maxDeltaT       5e-04;
+writeControl    adjustableRunTime;
+writeInterval   {T / 4:.6f};
+purgeWrite      2;
+writeFormat     binary;
+writePrecision  10;
+timePrecision   10;
+runTimeModifiable true;
+
+functions
+{{
+{fc('coeffs_total', PARTS)}{fc('coeffs_wing', ['wing'])}{fc('coeffs_nose', ['nose'])}{fc('coeffs_hanger', ['hanger'])}
+    residuals {{ type solverInfo; libs (utilityFunctionObjects); fields (U p k omega); writeResidualFields no; }}
+    courant   {{ type CourantNo; libs (fieldFunctionObjects); writeControl writeTime; }}
+    average
+    {{
+        type            fieldAverage;
+        libs            (fieldFunctionObjects);
+        writeControl    writeTime;
+        timeStart       {avg_start:.6f};
+        fields          ( U {{ mean on; prime2Mean off; base time; }} p {{ mean on; prime2Mean off; base time; }} );
+    }}
 }}
 """)
     nyz = max(d for d in range(1, int(p.n_procs ** 0.5) + 1) if p.n_procs % d == 0)

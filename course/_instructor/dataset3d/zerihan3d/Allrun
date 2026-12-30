@@ -52,6 +52,15 @@ step restore0Dir            restore0Dir
 # uniform initial field (as in the 2D pipeline): a potentialFoam start gave "Interpolated velocity error = 8.3"
 # and diverged within 30 iterations on the smoke mesh (v1912, 03/11)
 step simpleFoam             runParallel simpleFoam ${FW3D_SOLVER_OPTS:-}   # FW3D_SOLVER_OPTS=-noFunctionObjects only for the v1912 check
+# urans-v1 (22/12/2026): transient restart from the steady state (system/urans written by case_ifw with FW3D_URANS=1)
+if [ -d system/urans ]; then
+    cp system/urans/controlDict system/urans/fvSchemes system/urans/fvSolution system/
+    # the restart reads deltaT from <latest>/uniform/time (1 = one steady iteration): reset it to the transient start step
+    for f in processor*/*/uniform/time; do
+        foamDictionary -entry deltaT -set 1e-05 "$f" > /dev/null; foamDictionary -entry deltaT0 -set 1e-05 "$f" > /dev/null
+    done
+    step pimpleFoam         runParallel pimpleFoam
+fi
 # extras-v1 (14/12/2026): wing-surface Cp/tau, spanwise load, y-sections at the last time; never fails the case
 if [ -f system/extrasDict ]; then
     T1=$(date +%s.%N)
